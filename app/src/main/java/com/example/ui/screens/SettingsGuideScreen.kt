@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -143,7 +145,9 @@ fun SettingsGuideScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LiveModelOption.entries.forEach { option ->
@@ -157,9 +161,7 @@ fun SettingsGuideScreen(
                                         maxLines = 1
                                     )
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("primary_model_${option.id}")
+                                modifier = Modifier.testTag("primary_model_${option.id}")
                             )
                         }
                     }
@@ -173,7 +175,9 @@ fun SettingsGuideScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LiveModelOption.entries.forEach { option ->
@@ -186,8 +190,7 @@ fun SettingsGuideScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1
                                     )
-                                },
-                                modifier = Modifier.weight(1f)
+                                }
                             )
                         }
                     }
@@ -344,9 +347,10 @@ fun SettingsGuideScreen(
                     title = "Firebase AI Logic & App Check Setup",
                     icon = Icons.Filled.Security,
                     body = """
-                        • Gemini Live API access in AI Studio Android builds uses Firebase AI Logic + App Check instead of hardcoded client API keys.
-                        • Because Firebase setup was declined, ScreenPulse Live currently routes all turns through PlaceholderLiveSessionRepository and displays clear placeholder badges.
-                        • When you enable Firebase later, drop in google-services.json, uncomment the Firebase BoM/AI/App Check lines in app/build.gradle.kts, persist FIREBASE_APPCHECK_DEBUG_TOKEN synchronously using .commit() in debug builds, and swap AppContainer.aiRepository to your FirebaseLiveSessionRepository targeting gemini-4-live (fallback gemini-3.8-live).
+                        • Connected: ScreenPulse Live uses Firebase AI Logic + App Check with no hardcoded client API keys.
+                        • Default routing: gemini-4-hydrogen (ThinkingLevel.LOW) with automatic transient failover to gemini-3.5-flash-lite (ThinkingLevel.MINIMAL). gemini-3.8-flash is also selectable.
+                        • App Check debug token persistence uses synchronous .commit() inside MainActivity.onCreate() before any UI or Firebase calls. Release builds use RecaptchaAppCheckProviderFactory with recaptcha_site_key.
+                        • Privacy Shield immediately withholds compressed JPEG screen frames from outgoing multimodal requests without tearing down MediaProjection.
                     """.trimIndent()
                 )
             }

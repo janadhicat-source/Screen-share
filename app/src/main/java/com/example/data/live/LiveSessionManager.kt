@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Stateful orchestrator for the live assistant session, bridging:
- * - AiRepository (placeholder until Firebase AI Logic is enabled)
+ * - AiRepository (FirebaseLiveSessionRepository backed by Firebase AI Logic + App Check)
  * - VoiceOutputEngine (TextToSpeech with instant barge-in)
  * - SessionRepository (offline Room persistence)
  * - ScreenCaptureService frame telemetry & JPEG buffers
@@ -205,7 +205,9 @@ class LiveSessionManager(
                     )
                 }
 
-                val hasRecentFrame = (System.currentTimeMillis() - _snapshot.value.frameTelemetry.lastFrameTimestampMs) < 10_000L
+                val hasRecentFrame =
+                    _snapshot.value.frameTelemetry.captureStatus == CaptureStatus.CAPTURING &&
+                        _snapshot.value.frameTelemetry.framesSent > 0
                 val finalBuffer = StringBuilder()
 
                 aiRepository.streamTurn(
@@ -249,24 +251,17 @@ class LiveSessionManager(
                         }
 
                         is LiveResponseEvent.Error -> {
-                            if (event.isTransient && !_snapshot.value.isUsingFallback) {
-                                _snapshot.update {
-                                    it.copy(
-                                        isGenerating = false,
-                                        streamingDraft = "",
-                                        statusNotice = "Primary busy — failing over to ${prefs.fallbackModel.id}"
-                                    )
-                                }
-                                ensureConnected(useFallback = true)
-                            } else {
-                                _snapshot.update {
-                                    it.copy(
-                                        isGenerating = false,
-                                        streamingDraft = "",
-                                        connectionState = SessionConnectionState.ERROR,
-                                        statusNotice = event.message
-                                    )
-                                }
+                            _snapshot.update {
+                                it.copy(
+                                    isGenerating = false,
+                                    streamingDraft = "",
+                                    connectionState = if (event.isTransient) {
+                                        SessionConnectionState.RECONNECTING
+                                    } else {
+                                        SessionConnectionState.ERROR
+                                    },
+                                    statusNotice = event.message
+                                )
                             }
                         }
                     }

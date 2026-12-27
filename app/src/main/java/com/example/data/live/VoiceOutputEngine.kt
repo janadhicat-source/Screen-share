@@ -76,6 +76,9 @@ class VoiceOutputEngine(context: Context) {
     fun speak(text: String) {
         val cleanText = text
             .replace("[Voice-only mode]", "")
+            .replace(Regex("[*_`#]+"), "")
+            .replace(Regex("\\[(.*?)\\]\\((.*?)\\)"), "$1")
+            .replace(Regex("\\s+"), " ")
             .trim()
         if (!isInitialized || cleanText.isBlank()) return
         try {

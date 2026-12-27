@@ -37,10 +37,10 @@ class PreferencesManager(private val context: Context) {
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         AppSettings(
             primaryModel = LiveModelOption.fromId(
-                prefs[Keys.PRIMARY_MODEL] ?: LiveModelOption.GEMINI_4_LIVE.id
+                prefs[Keys.PRIMARY_MODEL] ?: LiveModelOption.GEMINI_4_HYDROGEN.id
             ),
             fallbackModel = LiveModelOption.fromId(
-                prefs[Keys.FALLBACK_MODEL] ?: LiveModelOption.GEMINI_3_8_LIVE.id
+                prefs[Keys.FALLBACK_MODEL] ?: LiveModelOption.GEMINI_3_5_FLASH_LITE.id
             ),
             frameRateFps = (prefs[Keys.FRAME_RATE_FPS] ?: 1.0f).coerceIn(0.5f, 3.0f),
             jpegQuality = (prefs[Keys.JPEG_QUALITY] ?: 62).coerceIn(30, 90),

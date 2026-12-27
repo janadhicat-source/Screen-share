@@ -105,12 +105,11 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
 
-  // Firebase AI Logic / App Check dependencies are intentionally disabled while Firebase setup
-  // is declined. Re-enable these along with google-services.json when enabling Firebase AI Logic:
-  // implementation(platform(libs.firebase.bom))
-  // implementation(libs.firebase.ai)
-  // implementation(libs.firebase.appcheck.recaptcha)
-  // implementation(libs.firebase.appcheck.debug)
+  // Firebase AI Logic & App Check (no client API key required)
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.ai)
+  implementation(libs.firebase.appcheck.recaptcha)
+  implementation(libs.firebase.appcheck.debug)
 
   // Unused template libraries commented out to keep APK size small and CI builds fast:
   // implementation(libs.accompanist.permissions)

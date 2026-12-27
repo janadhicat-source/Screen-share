@@ -171,11 +171,9 @@ fun LiveStudioScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val nextModel = if (snapshot.activeModel == LiveModelOption.GEMINI_4_LIVE) {
-                            LiveModelOption.GEMINI_3_8_LIVE
-                        } else {
-                            LiveModelOption.GEMINI_4_LIVE
-                        }
+                        val models = LiveModelOption.entries
+                        val nextIndex = (models.indexOf(snapshot.activeModel) + 1) % models.size
+                        val nextModel = models[nextIndex]
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -463,34 +461,41 @@ fun LiveStudioScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            FirebaseNoticeBanner()
+            if (snapshot.isPlaceholderBackend) {
+                FirebaseNoticeBanner()
+            }
 
             AnimatedVisibility(visible = snapshot.statusNotice != null) {
                 snapshot.statusNotice?.let { notice ->
+                    val isErrorNotice = snapshot.connectionState == SessionConnectionState.ERROR
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 6.dp),
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        color = if (isErrorNotice) {
+                            StopCoralContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        }
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = notice,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (isErrorNotice) StopCoral else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f),
-                                maxLines = 2,
+                                maxLines = 4,
                                 overflow = TextOverflow.Ellipsis
                             )
                             IconButton(onClick = onDismissNotice) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "Dismiss status notice",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = if (isErrorNotice) StopCoral else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }

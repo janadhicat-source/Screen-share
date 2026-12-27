@@ -2,8 +2,8 @@ package com.example.di
 
 import android.content.Context
 import com.example.data.live.AiRepository
+import com.example.data.live.FirebaseLiveSessionRepository
 import com.example.data.live.LiveSessionManager
-import com.example.data.live.PlaceholderLiveSessionRepository
 import com.example.data.live.VoiceOutputEngine
 import com.example.data.local.PreferencesManager
 import com.example.data.local.ScreenPulseDatabase
@@ -29,7 +29,7 @@ class AppContainer(context: Context) {
     }
 
     val aiRepository: AiRepository by lazy {
-        PlaceholderLiveSessionRepository()
+        FirebaseLiveSessionRepository()
     }
 
     val liveSessionManager: LiveSessionManager by lazy {

@@ -389,10 +389,10 @@ class OverlayBubbleService : Service() {
         header.addView(closeSheetBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
         card.addView(header)
 
-        // Placeholder notice pill
+        // Live AI status pill
         val noticeTv = TextView(this).apply {
-            text = "Placeholder AI · Enable Firebase AI Logic for live replies"
-            setTextColor(Color.parseColor("#FBBF24"))
+            text = "Live Gemini Vision · Screen-Aware via Firebase AI Logic"
+            setTextColor(Color.parseColor("#34D399"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setPadding(0, dp(4), 0, dp(6))
         }
