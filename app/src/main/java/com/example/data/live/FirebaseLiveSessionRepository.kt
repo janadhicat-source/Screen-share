@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.data.model.FrameTelemetry
 import com.example.data.model.LiveModelOption
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -122,6 +123,17 @@ class FirebaseLiveSessionRepository : AiRepository {
         includeTranscript: Boolean
     ): Flow<LiveResponseEvent> = flow {
         interruptedFlag = false
+
+        val isFirebaseReady = runCatching { FirebaseApp.getInstance() }.isSuccess
+        if (!isFirebaseReady) {
+            emit(
+                LiveResponseEvent.Error(
+                    message = "Firebase is not initialized in this APK. Ensure app/google-services.json is included when building.",
+                    isTransient = false
+                )
+            )
+            return@flow
+        }
 
         val frameBytes = if (!privacyShieldActive && hasRecentFrame) {
             latestFrameBytes.get()

@@ -7,9 +7,15 @@ plugins {
   alias(libs.plugins.google.services) apply false
 }
 
-// Apply Google Services only when a Firebase config file is present.
+// Require google-services.json so APKs never ship without Firebase initialization resources.
 if (file("google-services.json").exists() || file("src/main/google-services.json").exists()) {
   apply(plugin = "com.google.gms.google-services")
+} else {
+  throw GradleException(
+      "Missing app/google-services.json! Firebase AI Logic requires google-services.json to initialize " +
+          "FirebaseApp on Android devices. Copy app/google-services.json from AI Studio or restore it via the " +
+          "GOOGLE_SERVICES_JSON secret in GitHub Actions."
+  )
 }
 
 android {

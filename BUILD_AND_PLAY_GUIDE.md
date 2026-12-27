@@ -13,25 +13,20 @@ ScreenPulse Live is organized into clean, decoupled layers:
   - `OverlayBubbleService` — Floating draggable corner bubble (`SYSTEM_ALERT_WINDOW`) with spring snap-to-edge behavior, expandable compact chat sheet, latest reply preview, text send, voice stop/mute, and long-press/close full teardown.
 - **`ui`**: Jetpack Compose + Material 3 screens (`LiveStudioScreen`, `HistoryScreen`, `SettingsGuideScreen`) with edge-to-edge layout and responsive window width constraints.
 
-## 2. Firebase AI Logic & App Check Notes (Optional Upgrade)
-Gemini Live API calls in AI Studio Android builds require **Firebase AI Logic** and **App Check** (no client-side API keys). Because Firebase setup was declined during initial creation:
-- No `google-services.json` is required to build or run the app.
-- No API keys are hardcoded or embedded anywhere in the APK.
-- All AI replies are clearly labeled as placeholder responses.
-
-When you later enable Firebase AI Logic:
-1. Enable Firebase AI Logic + App Check in your project and place `google-services.json` in `app/`.
-2. Uncomment the Firebase BoM / AI Logic / App Check lines in `app/build.gradle.kts`.
-3. Configure `DebugAppCheckProviderFactory` (persisting `FIREBASE_APPCHECK_DEBUG_TOKEN` synchronously with `.commit()`) for debug builds and `RecaptchaAppCheckProviderFactory` for release builds.
-4. Implement a `FirebaseLiveSessionRepository` conforming to `AiRepository` targeting `gemini-4-live` with fallback to `gemini-3.8-live`.
+## 2. Firebase AI Logic & App Check (Active)
+Gemini access uses **Firebase AI Logic** and **App Check** (no client-side API keys, no sign-in required):
+- `app/google-services.json` and `app/src/main/res/values/firebase_applet_config.xml` are provisioned for `com.aistudio.screenpulselive.k7m4qx`.
+- Debug builds install `DebugAppCheckProviderFactory` with synchronous `.commit()` persistence of `FIREBASE_APPCHECK_DEBUG_TOKEN` in `MainActivity.onCreate()`.
+- Release builds install `RecaptchaAppCheckProviderFactory` using `recaptcha_site_key`.
+- Models: `gemini-4-hydrogen` (`ThinkingLevel.LOW`, primary), `gemini-3.8-flash` (`ThinkingLevel.LOW`, balanced), and `gemini-3.5-flash-lite` (`ThinkingLevel.MINIMAL`, automatic transient failover).
 
 ## 3. GitHub Actions Mobile APK Builds
-`.github/workflows/build-apk.yml` is fully resilient:
+`.github/workflows/build-apk.yml` protects against broken APKs:
 - Triggers on `push` to `main` and manual `workflow_dispatch`.
 - Sets up JDK 17 (Temurin) on `ubuntu-latest`.
-- Guards `google-services.json` so builds never fail when Firebase is omitted.
-- Automatically generates a temporary `debug.keystore` via `keytool` if missing.
-- Falls back to `gradle/actions/setup-gradle@v4` if `gradlew` is absent.
+- Ensures `app/google-services.json` exists (in repo, or restored from GitHub Secret `GOOGLE_SERVICES_JSON` / `GOOGLE_SERVICES_JSON_BASE64`) and **fails loudly** if missing so APKs never ship without Firebase initialization.
+- Restores `debug.keystore` from repo, `debug.keystore.base64`, or GitHub Secret `DEBUG_KEYSTORE_BASE64` (falling back to generating a temporary keystore and printing its SHA-1/SHA-256).
+- Verifies `app/build/generated/res/processDebugGoogleServices/values/values.xml` exists after `assembleDebug`.
 - Uploads `app-debug-apk` from `**/build/outputs/apk/debug/*.apk`.
 
 ## 4. Android 14 / 15+ Foreground Service Rules
