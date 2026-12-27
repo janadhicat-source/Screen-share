@@ -1,0 +1,576 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.model.AppSettings
+import com.example.data.model.LiveModelOption
+import com.example.data.model.ThemeMode
+import com.example.ui.theme.LiveEmerald
+import com.example.ui.theme.ShieldAmber
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsGuideScreen(
+    settings: AppSettings,
+    hasOverlayPermission: Boolean,
+    hasNotificationPermission: Boolean,
+    onRequestOverlayPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onSetPrimaryModel: (LiveModelOption) -> Unit,
+    onSetFallbackModel: (LiveModelOption) -> Unit,
+    onSetFrameRate: (Float) -> Unit,
+    onSetJpegQuality: (Int) -> Unit,
+    onSetMaxWidth: (Int) -> Unit,
+    onSetSpeechRate: (Float) -> Unit,
+    onToggleVoiceOutput: () -> Unit,
+    onToggleIncludeTranscripts: (Boolean) -> Unit,
+    onTogglePrivacyShield: () -> Unit,
+    onToggleAutoBubble: (Boolean) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onTestFailoverReconnect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Column {
+                    Text(
+                        text = "Settings & Guide",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Model routing, frame throttling, permissions & Play Store notes",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Permissions Deck
+            item {
+                SectionCard(
+                    title = "Permissions & System Access",
+                    icon = Icons.Filled.Security
+                ) {
+                    PermissionRow(
+                        title = "Floating Corner Bubble",
+                        subtitle = "SYSTEM_ALERT_WINDOW overlay over other apps",
+                        granted = hasOverlayPermission,
+                        actionLabel = if (hasOverlayPermission) "Manage" else "Grant",
+                        onAction = onRequestOverlayPermission,
+                        icon = Icons.Filled.Layers
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PermissionRow(
+                        title = "Ongoing Notifications",
+                        subtitle = "POST_NOTIFICATIONS indicator on Android 13+",
+                        granted = hasNotificationPermission,
+                        actionLabel = if (hasNotificationPermission) "Granted" else "Allow",
+                        onAction = onRequestNotificationPermission,
+                        icon = Icons.Filled.Notifications
+                    )
+                }
+            }
+
+            // Live Model Routing
+            item {
+                SectionCard(
+                    title = "Gemini Live Model Routing",
+                    icon = Icons.Filled.Tune
+                ) {
+                    Text(
+                        text = "Primary Live Model",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LiveModelOption.entries.forEach { option ->
+                            FilterChip(
+                                selected = settings.primaryModel == option,
+                                onClick = { onSetPrimaryModel(option) },
+                                label = {
+                                    Text(
+                                        text = option.id,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("primary_model_${option.id}")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Automatic Fallback Model",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LiveModelOption.entries.forEach { option ->
+                            FilterChip(
+                                selected = settings.fallbackModel == option,
+                                onClick = { onSetFallbackModel(option) },
+                                label = {
+                                    Text(
+                                        text = option.id,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onTestFailoverReconnect,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("test_failover_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test Fallback Reconnect (${settings.fallbackModel.id})")
+                    }
+                }
+            }
+
+            // Screen Capture & Compression Tuning
+            item {
+                SectionCard(
+                    title = "Screen Capture & Compression",
+                    icon = Icons.Filled.Layers
+                ) {
+                    SliderSettingRow(
+                        label = "Capture Frame Rate",
+                        valueText = "${String.format("%.1f", settings.frameRateFps)} FPS",
+                        value = settings.frameRateFps,
+                        range = 0.5f..3.0f,
+                        steps = 4,
+                        onValueChange = onSetFrameRate
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    SliderSettingRow(
+                        label = "JPEG Compression Quality",
+                        valueText = "${settings.jpegQuality}%",
+                        value = settings.jpegQuality.toFloat(),
+                        range = 30f..90f,
+                        steps = 5,
+                        onValueChange = { onSetJpegQuality(it.roundToInt()) }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = "Max Resized Width",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(480, 720, 1080).forEach { width ->
+                            FilterChip(
+                                selected = settings.maxFrameWidth == width,
+                                onClick = { onSetMaxWidth(width) },
+                                label = {
+                                    Text(
+                                        text = "${width}px",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    SwitchSettingRow(
+                        title = "Privacy Shield",
+                        subtitle = "Pause frame uploads without stopping MediaProjection",
+                        checked = settings.privacyShieldActive,
+                        onCheckedChange = { onTogglePrivacyShield() }
+                    )
+                    SwitchSettingRow(
+                        title = "Auto-bubble when leaving app",
+                        subtitle = "Show floating corner bubble during active capture",
+                        checked = settings.autoBubbleOnLeave,
+                        onCheckedChange = onToggleAutoBubble
+                    )
+                }
+            }
+
+            // Voice & Appearance
+            item {
+                SectionCard(
+                    title = "Voice Output & Theme",
+                    icon = Icons.Filled.Tune
+                ) {
+                    SwitchSettingRow(
+                        title = "Voice Output (TextToSpeech)",
+                        subtitle = "Speak live replies aloud with instant barge-in support",
+                        checked = settings.voiceOutputEnabled,
+                        onCheckedChange = { onToggleVoiceOutput() }
+                    )
+                    SwitchSettingRow(
+                        title = "Show Transcripts",
+                        subtitle = "Display written transcript text alongside spoken audio",
+                        checked = settings.includeTranscripts,
+                        onCheckedChange = onToggleIncludeTranscripts
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SliderSettingRow(
+                        label = "Speech Rate",
+                        valueText = "${String.format("%.2f", settings.speechRate)}x",
+                        value = settings.speechRate,
+                        range = 0.75f..1.5f,
+                        steps = 5,
+                        onValueChange = onSetSpeechRate
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Studio Theme",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.themeMode == mode,
+                                onClick = { onSetThemeMode(mode) },
+                                label = {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("theme_chip_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Deliverables & Compliance Guides
+            item {
+                ExpandableGuideCard(
+                    title = "Firebase AI Logic & App Check Setup",
+                    icon = Icons.Filled.Security,
+                    body = """
+                        • Gemini Live API access in AI Studio Android builds uses Firebase AI Logic + App Check instead of hardcoded client API keys.
+                        • Because Firebase setup was declined, ScreenPulse Live currently routes all turns through PlaceholderLiveSessionRepository and displays clear placeholder badges.
+                        • When you enable Firebase later, drop in google-services.json, uncomment the Firebase BoM/AI/App Check lines in app/build.gradle.kts, persist FIREBASE_APPCHECK_DEBUG_TOKEN synchronously using .commit() in debug builds, and swap AppContainer.aiRepository to your FirebaseLiveSessionRepository targeting gemini-4-live (fallback gemini-3.8-live).
+                    """.trimIndent()
+                )
+            }
+
+            item {
+                ExpandableGuideCard(
+                    title = "Android 14 / 15+ Foreground Service Rules",
+                    icon = Icons.Filled.Build,
+                    body = """
+                        • Explicit manifest types: ScreenCaptureService declares foregroundServiceType="mediaProjection|dataSync" with FOREGROUND_SERVICE_MEDIA_PROJECTION and FOREGROUND_SERVICE_DATA_SYNC.
+                        • Ordering rule (API 34+): Call ServiceCompat.startForeground() BEFORE getMediaProjection(), and register MediaProjection.Callback BEFORE createVirtualDisplay().
+                        • Single-use consent: Each capture session requires a fresh MediaProjection consent prompt — never reuse stale Intent tokens across stops.
+                        • Android 15+ dataSync quota: Handle Service.onTimeout() cleanly to avoid ForegroundServiceDidNotStopInTimeException.
+                        • Android 13+ notifications: Request POST_NOTIFICATIONS at runtime so users always see Pause/Stop controls.
+                    """.trimIndent()
+                )
+            }
+
+            item {
+                ExpandableGuideCard(
+                    title = "Play Store Review Caveats",
+                    icon = Icons.Filled.Gavel,
+                    body = """
+                        • Prominent Disclosure: Explain why screen capture and SYSTEM_ALERT_WINDOW are needed before sending users to system dialogs or settings.
+                        • User-initiated sessions only: Never start screen capture on boot or invisibly in the background. Keep a live indicator, Privacy Shield, and one-tap teardown.
+                        • Overlay integrity: Floating bubbles must never obscure permission dialogs, imitate OS notifications, or capture clicks deceptively.
+                        • Least privilege: Broad media/storage permissions and RECORD_AUDIO are omitted for this text-in, voice-out workflow.
+                        • Mobile GitHub Actions CI: .github/workflows/build-apk.yml auto-generates debug.keystore when missing, guards google-services.json cleanly, and uploads app-debug-apk.
+                    """.trimIndent()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String,
+    icon: ImageVector,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+    icon: ImageVector
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+            contentDescription = if (granted) "Granted" else "Needs attention",
+            tint = if (granted) LiveEmerald else ShieldAmber,
+            modifier = Modifier.size(22.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Button(
+            onClick = onAction,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.height(48.dp)
+        ) {
+            Text(actionLabel, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun SliderSettingRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    onValueChange: (Float) -> Unit
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = label, style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            steps = steps
+        )
+    }
+}
+
+@Composable
+private fun SwitchSettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun ExpandableGuideCard(
+    title: String,
+    icon: ImageVector,
+    body: String
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(19.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+        }
+    }
+}
