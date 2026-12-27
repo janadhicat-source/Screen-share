@@ -20,21 +20,29 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -49,8 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.data.live.readAppCheckDebugToken
 import com.example.data.model.AppSettings
 import com.example.data.model.LiveModelOption
 import com.example.data.model.ThemeMode
@@ -129,6 +140,12 @@ fun SettingsGuideScreen(
                         onAction = onRequestNotificationPermission,
                         icon = Icons.Filled.Notifications
                     )
+                }
+            }
+
+            if (BuildConfig.DEBUG) {
+                item {
+                    AppCheckDebugTokenCard()
                 }
             }
 
@@ -574,6 +591,89 @@ private fun ExpandableGuideCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppCheckDebugTokenCard() {
+    val context = LocalContext.current
+    val debugToken = remember { readAppCheckDebugToken(context) }
+    var revealToken by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+
+    SectionCard(
+        title = "App Check Debug Token",
+        icon = Icons.Filled.Key
+    ) {
+        Text(
+            text = "For sideloaded debug APKs on a personal phone, copy this ID and add it under Firebase App Check → Apps → com.aistudio.screenpulselive.k7m4qx → Manage debug tokens (project: gen-lang-client-0516781796).",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (debugToken == null) {
+            Text(
+                text = "Token unavailable — ensure Firebase initialized cleanly.",
+                style = MaterialTheme.typography.labelSmall,
+                color = ShieldAmber
+            )
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (revealToken) debugToken else "•".repeat(16) + debugToken.takeLast(6),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { revealToken = !revealToken },
+                        modifier = Modifier.testTag("toggle_debug_token_visibility")
+                    ) {
+                        Icon(
+                            imageVector = if (revealToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (revealToken) "Hide debug token" else "Show debug token",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", debugToken))
+                    copied = true
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("copy_debug_token_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(if (copied) "Copied Debug Token!" else "Copy Debug Token")
             }
         }
     }

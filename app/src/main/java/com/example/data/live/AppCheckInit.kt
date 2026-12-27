@@ -8,6 +8,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import java.util.UUID
 
 private const val TAG = "AppCheckInit"
 
@@ -34,20 +35,30 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
+            val persistenceKey = FirebaseApp.getInstance().persistenceKey
+            val prefs = context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE
+            )
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
+
             if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
                 // Synchronous commit() ensures the secret is written before DebugAppCheckProviderFactory reads it.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
+                Log.d(TAG, "App Check debug secret configured from Intent extra.")
             } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
+                val existing = prefs.getString(DEBUG_SECRET_KEY, null)
+                if (existing.isNullOrBlank()) {
+                    // Generate and persist a single UUID synchronously so standalone devices can copy and allow-list it.
+                    prefs.edit()
+                        .putString(DEBUG_SECRET_KEY, UUID.randomUUID().toString())
+                        .commit()
+                    Log.d(TAG, "Generated persistent App Check debug secret for local device.")
+                } else {
+                    Log.d(TAG, "Using existing persisted App Check debug secret.")
+                }
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
@@ -77,4 +88,21 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
+}
+
+/**
+ * Reads the active debug App Check secret so a user sideloading a debug APK on a personal device
+ * can copy and allow-list it in Firebase App Check without needing ADB or Logcat.
+ * Always returns null in release builds.
+ */
+fun readAppCheckDebugToken(context: Context): String? {
+    if (!BuildConfig.DEBUG) return null
+    return runCatching {
+        val app = FirebaseApp.getInstance()
+        val prefs = context.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX${app.persistenceKey}",
+            Context.MODE_PRIVATE
+        )
+        prefs.getString(DEBUG_SECRET_KEY, null)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 }
