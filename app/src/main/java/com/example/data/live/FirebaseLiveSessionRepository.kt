@@ -1,339 +1,306 @@
 package com.example.data.live
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Log
-import com.example.data.model.FrameTelemetry
 import com.example.data.model.LiveModelOption
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
-import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.LiveGenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.AudioTranscriptionConfig
+import com.google.firebase.ai.type.InlineData
+import com.google.firebase.ai.type.InlineDataPart
+import com.google.firebase.ai.type.LiveServerContent
+import com.google.firebase.ai.type.LiveServerGoAway
+import com.google.firebase.ai.type.LiveServerMessage
+import com.google.firebase.ai.type.LiveServerSetupComplete
+import com.google.firebase.ai.type.LiveSession
+import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.SpeechConfig
+import com.google.firebase.ai.type.TextPart
+import com.google.firebase.ai.type.Voice
 import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.ai.type.liveGenerationConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Real multimodal Gemini implementation backed by Firebase AI Logic + App Check.
+ * True real-time bidirectional Gemini Live API repository powered by Firebase AI Logic (`liveModel`).
  *
- * Features:
- * - Inspects the latest compressed MediaProjection JPEG frame alongside the user's question.
- * - Maintains short multi-turn conversation history so follow-up questions feel natural.
- * - Uses explicit ThinkingLevel (LOW for gemini-4-hydrogen / gemini-3.8-flash, MINIMAL for gemini-3.5-flash-lite).
- * - Streams chunks for low time-to-first-token and clean barge-in cancellation.
- * - Splits timeout budgets (25s primary -> 35s fallback) and fails over ONLY on transient errors.
+ * - Persistent WebSocket session targeting `gemini-4-live` (with fallback to `gemini-3.8-live`).
+ * - Streams live compressed JPEG screen frames continuously via `sendVideoRealtime()`.
+ * - Streams live 16kHz PCM mic audio via `sendAudioRealtime()` AND instant text via `send(text, true)`.
+ * - Plays Gemini's native 24kHz PCM voice audio instantly through `PcmAudioPlayer` (zero robotic TTS).
+ * - Streams live input/output transcripts and handles instant barge-in flushing + GoAway reconnect.
  */
-class FirebaseLiveSessionRepository : AiRepository {
+@OptIn(PublicPreviewAPI::class)
+class FirebaseLiveSessionRepository(
+    private val pcmPlayer: PcmAudioPlayer
+) : AiRepository {
 
     override val isPlaceholderBackend: Boolean = false
+    override val isSpeakingAudio: StateFlow<Boolean> = pcmPlayer.isPlaying
 
-    private val latestFrameBytes = AtomicReference<ByteArray?>(null)
-    private val conversationHistory = mutableListOf<Content>()
-    private val historyLock = Any()
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _events = MutableSharedFlow<LiveServerEvent>(extraBufferCapacity = 128)
+    override val events: Flow<LiveServerEvent> = _events.asSharedFlow()
 
     @Volatile
-    private var interruptedFlag = false
+    private var activeSession: LiveSession? = null
 
-    private val sharedSystemInstruction by lazy {
+    @Volatile
+    private var activeModel: LiveModelOption = LiveModelOption.GEMINI_4_LIVE
+
+    private var receiveJob: Job? = null
+
+    private val liveSystemInstruction by lazy {
         content {
             text(
                 """
-                You are ScreenPulse Live, a sharp, natural, screen-aware voice assistant on Android.
-                When a screenshot of the user's screen is attached, carefully inspect all visible text, buttons, errors, code, charts, apps, and layouts and answer the user's question directly and accurately.
-                Write in clear, concise, natural conversational sentences suitable for reading aloud—avoid raw markdown symbols, asterisks, hashtags, or repetitive filler preambles.
-                Keep answers focused (usually 1–4 short sentences unless the user asks for detailed steps).
-                If no screen image is attached or Privacy Shield is active, briefly mention that you cannot see the screen right now and still give the most helpful answer possible.
+                You are ScreenPulse Live, an ultra-fast, natural, screen-aware voice assistant on Android.
+                You continuously receive live frames from the user's shared screen and respond with natural spoken audio.
+                Answer directly, accurately, and concisely (usually 1–3 natural spoken sentences unless asked for more detail).
+                Reference exact visible UI elements, errors, text, code, or images on the screen whenever present.
+                Never use raw markdown formatting or filler preambles. If no screen frame has been shared yet, briefly mention it and still answer helpfully.
                 """.trimIndent()
             )
         }
     }
 
-    private val hydrogenModel by lazy {
-        createModel(
-            modelName = LiveModelOption.GEMINI_4_HYDROGEN.id,
-            level = ThinkingLevel.LOW
-        )
-    }
-
-    private val flashModel by lazy {
-        createModel(
-            modelName = LiveModelOption.GEMINI_3_8_FLASH.id,
-            level = ThinkingLevel.LOW
-        )
-    }
-
-    private val fallbackLiteModel by lazy {
-        createModel(
-            modelName = LiveModelOption.GEMINI_3_5_FLASH_LITE.id,
-            level = ThinkingLevel.MINIMAL
-        )
-    }
-
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                temperature = 0.65f
-                maxOutputTokens = 1024
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
+    private fun buildLiveModel(option: LiveModelOption): LiveGenerativeModel =
+        Firebase.ai.liveModel(
+            modelName = option.id,
+            generationConfig = liveGenerationConfig {
+                responseModality = ResponseModality.AUDIO
+                speechConfig = SpeechConfig(voice = Voice(option.defaultVoice))
+                inputAudioTranscription = AudioTranscriptionConfig()
+                outputAudioTranscription = AudioTranscriptionConfig()
             },
-            systemInstruction = sharedSystemInstruction
+            systemInstruction = liveSystemInstruction
         )
-
-    private fun modelFor(option: LiveModelOption): GenerativeModel = when (option) {
-        LiveModelOption.GEMINI_4_HYDROGEN -> hydrogenModel
-        LiveModelOption.GEMINI_3_8_FLASH -> flashModel
-        LiveModelOption.GEMINI_3_5_FLASH_LITE -> fallbackLiteModel
-    }
 
     override suspend fun connect(
         model: LiveModelOption,
         resumeToken: String?
     ): Result<String> {
-        val token = if (!resumeToken.isNullOrBlank()) {
-            resumeToken
-        } else {
-            "live_${UUID.randomUUID().toString().take(8)}"
-        }
-        return Result.success(token)
-    }
-
-    override fun streamTurn(
-        prompt: String,
-        model: LiveModelOption,
-        frameTelemetry: FrameTelemetry,
-        hasRecentFrame: Boolean,
-        privacyShieldActive: Boolean,
-        includeTranscript: Boolean
-    ): Flow<LiveResponseEvent> = flow {
-        interruptedFlag = false
-
         val isFirebaseReady = runCatching { FirebaseApp.getInstance() }.isSuccess
         if (!isFirebaseReady) {
-            emit(
-                LiveResponseEvent.Error(
-                    message = "Firebase is not initialized in this APK. Ensure app/google-services.json is included when building.",
-                    isTransient = false
+            return Result.failure(
+                IllegalStateException(
+                    "Firebase is not initialized in this APK. Ensure app/google-services.json is included when building."
                 )
             )
-            return@flow
         }
 
-        val frameBytes = if (!privacyShieldActive && hasRecentFrame) {
-            latestFrameBytes.get()
-        } else {
-            null
+        // Cleanly tear down any existing socket before opening a new one.
+        closeSessionQuietly()
+
+        return try {
+            val liveModel = buildLiveModel(model)
+            val session = liveModel.connect()
+            activeSession = session
+            activeModel = model
+            startReceiving(session, model.id)
+            val token = resumeToken?.takeIf { it.isNotBlank() }
+                ?: "live_${UUID.randomUUID().toString().take(8)}"
+            _events.emit(LiveServerEvent.Connected)
+            Result.success(token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed connecting Live API session for ${model.id}", e)
+            val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Unable to connect to ${model.id}."
+            Result.failure(Exception(msg, e))
         }
+    }
 
-        val decodedBitmap: Bitmap? = frameBytes?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-                .onFailure { Log.w(TAG, "Failed decoding latest screen JPEG", it) }
-                .getOrNull()
-        }
-
-        val userTurnContent = content("user") {
-            if (decodedBitmap != null) {
-                image(decodedBitmap)
-                text(prompt)
-            } else {
-                val contextHint = if (privacyShieldActive) {
-                    "(Privacy Shield is ON — no screen image attached.) "
-                } else {
-                    "(No screen frame is currently shared.) "
-                }
-                text("$contextHint$prompt")
-            }
-        }
-
-        val historySnapshot = synchronized(historyLock) {
-            conversationHistory.toList()
-        }
-
-        val primary = modelFor(model)
-        val useFallback = model != LiveModelOption.GEMINI_3_5_FLASH_LITE
-        val fallback = fallbackLiteModel
-
-        try {
-            var activeModelUsed = model.id
-            val fullText = try {
-                withTimeout(PRIMARY_TIMEOUT_MS) {
-                    collectStream(
-                        target = primary,
-                        history = historySnapshot,
-                        userTurn = userTurnContent,
-                        emitChunk = { delta -> emit(LiveResponseEvent.TextChunk(delta)) }
-                    )
-                }
-            } catch (e: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                if (!useFallback) throw e
-                Log.w(TAG, "Primary model ${model.id} timed out; falling back to gemini-3.5-flash-lite", e)
-                activeModelUsed = LiveModelOption.GEMINI_3_5_FLASH_LITE.id
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    collectStream(
-                        target = fallback,
-                        history = historySnapshot,
-                        userTurn = userTurnContent,
-                        emitChunk = { delta -> emit(LiveResponseEvent.TextChunk(delta)) }
-                    )
+    private fun startReceiving(session: LiveSession, modelId: String) {
+        receiveJob?.cancel()
+        receiveJob = repoScope.launch {
+            try {
+                session.receive().collect { message ->
+                    handleServerMessage(message, modelId)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!useFallback || !isTransientAiFailure(e)) {
-                    throw e
-                }
-                Log.w(TAG, "Primary model ${model.id} hit transient error; falling back to gemini-3.5-flash-lite", e)
-                activeModelUsed = LiveModelOption.GEMINI_3_5_FLASH_LITE.id
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    collectStream(
-                        target = fallback,
-                        history = historySnapshot,
-                        userTurn = userTurnContent,
-                        emitChunk = { delta -> emit(LiveResponseEvent.TextChunk(delta)) }
+                Log.e(TAG, "Live WebSocket receive stream ended with error", e)
+                val raw = e.localizedMessage.orEmpty()
+                val transient = isTransientError(raw)
+                _events.emit(
+                    LiveServerEvent.Error(
+                        message = raw.ifBlank { "Live connection interrupted." },
+                        isTransient = transient
                     )
+                )
+            } finally {
+                if (activeSession === session) {
+                    activeSession = null
+                    _events.emit(LiveServerEvent.Disconnected)
                 }
             }
+        }
+    }
 
-            if (interruptedFlag) return@flow
+    private suspend fun handleServerMessage(message: LiveServerMessage, modelId: String) {
+        when (message) {
+            is LiveServerSetupComplete -> {
+                Log.d(TAG, "Gemini Live setup complete for $modelId")
+            }
 
-            if (fullText.isNotBlank()) {
-                synchronized(historyLock) {
-                    // Store lightweight text-only history so we don't keep old screenshots in RAM.
-                    conversationHistory.add(content("user") { text(prompt) })
-                    conversationHistory.add(content("model") { text(fullText) })
-                    while (conversationHistory.size > MAX_HISTORY_ENTRIES) {
-                        conversationHistory.removeAt(0)
+            is LiveServerContent -> {
+                if (message.interrupted) {
+                    pcmPlayer.flush()
+                    _events.emit(LiveServerEvent.Interrupted)
+                }
+
+                message.inputTranscription?.text?.takeIf { it.isNotBlank() }?.let { heard ->
+                    _events.emit(LiveServerEvent.InputTranscript(heard))
+                }
+
+                var emittedTranscript = false
+                message.outputTranscription?.text?.takeIf { it.isNotEmpty() }?.let { spokenText ->
+                    emittedTranscript = true
+                    _events.emit(LiveServerEvent.OutputTranscriptDelta(spokenText))
+                }
+
+                message.content?.parts?.forEach { part ->
+                    when (part) {
+                        is InlineDataPart -> {
+                            if (part.mimeType.startsWith("audio/")) {
+                                pcmPlayer.enqueue(part.inlineData)
+                            }
+                        }
+
+                        is TextPart -> {
+                            if (!emittedTranscript && part.text.isNotEmpty()) {
+                                _events.emit(LiveServerEvent.OutputTranscriptDelta(part.text))
+                            }
+                        }
+
+                        else -> Unit
                     }
                 }
-                emit(
-                    LiveResponseEvent.Completed(
-                        fullText = fullText,
-                        modelId = activeModelUsed,
-                        isPlaceholder = false
-                    )
-                )
-            } else {
-                emit(
-                    LiveResponseEvent.Error(
-                        message = "Gemini returned an empty response. Please try again.",
-                        isTransient = false
-                    )
-                )
+
+                if (message.turnComplete) {
+                    pcmPlayer.markTurnComplete()
+                    _events.emit(LiveServerEvent.TurnComplete(modelId))
+                }
             }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini request timed out after fallback attempt", e)
-            emit(
-                LiveResponseEvent.Error(
-                    message = "Request timed out. Check your connection and try again.",
+
+            is LiveServerGoAway -> {
+                Log.w(TAG, "Gemini Live GoAway received (timeLeft=${message.timeLeft})")
+                _events.emit(LiveServerEvent.GoAway("Server rotating session — reconnecting…"))
+            }
+
+            else -> Unit
+        }
+    }
+
+    override suspend fun sendTextTurn(prompt: String) {
+        val session = activeSession ?: run {
+            _events.emit(
+                LiveServerEvent.Error(
+                    message = "Live session is not connected.",
                     isTransient = true
                 )
             )
+            return
+        }
+        try {
+            // Instant barge-in flush on client side before starting new turn.
+            pcmPlayer.flush()
+            session.send(prompt, turnComplete = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase AI generation failed", e)
-            val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
-                ?: "Gemini request failed. Check App Check & network connection."
-            emit(
-                LiveResponseEvent.Error(
-                    message = msg,
-                    isTransient = isTransientAiFailure(e)
+            Log.e(TAG, "sendTextTurn failed", e)
+            _events.emit(
+                LiveServerEvent.Error(
+                    message = e.localizedMessage ?: "Failed sending message to live session.",
+                    isTransient = isTransientError(e.localizedMessage.orEmpty())
                 )
             )
-        } finally {
-            decodedBitmap?.recycle()
         }
     }
 
-    private suspend fun collectStream(
-        target: GenerativeModel,
-        history: List<Content>,
-        userTurn: Content,
-        emitChunk: suspend (String) -> Unit
-    ): String {
-        val chat = target.startChat(history = history)
-        val accumulated = StringBuilder()
-        chat.sendMessageStream(userTurn).collect { chunk ->
-            if (interruptedFlag) return@collect
-            val delta = chunk.text
-            if (!delta.isNullOrEmpty()) {
-                accumulated.append(delta)
-                emitChunk(delta)
-            }
-        }
-        return accumulated.toString().trim()
-    }
-
-    override suspend fun onScreenFrame(
+    override suspend fun sendScreenFrame(
         jpegBytes: ByteArray,
         width: Int,
         height: Int
     ) {
-        latestFrameBytes.set(jpegBytes)
+        val session = activeSession ?: return
+        if (session.isClosed() || jpegBytes.isEmpty()) return
+        try {
+            session.sendVideoRealtime(InlineData(jpegBytes, "image/jpeg"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "sendVideoRealtime frame dropped", e)
+        }
+    }
+
+    override suspend fun sendAudioChunk(pcm16kBytes: ByteArray) {
+        val session = activeSession ?: return
+        if (session.isClosed() || pcm16kBytes.isEmpty()) return
+        try {
+            session.sendAudioRealtime(InlineData(pcm16kBytes, "audio/pcm;rate=16000"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "sendAudioRealtime chunk dropped", e)
+        }
+    }
+
+    override fun setAudioMuted(muted: Boolean) {
+        pcmPlayer.setMuted(muted)
     }
 
     override suspend fun interrupt() {
-        interruptedFlag = true
+        pcmPlayer.flush()
     }
 
     override suspend fun disconnect() {
-        interruptedFlag = true
-        latestFrameBytes.set(null)
-        synchronized(historyLock) {
-            conversationHistory.clear()
+        pcmPlayer.flush()
+        closeSessionQuietly()
+        _events.emit(LiveServerEvent.Disconnected)
+    }
+
+    private suspend fun closeSessionQuietly() {
+        receiveJob?.cancel()
+        receiveJob = null
+        val previous = activeSession
+        activeSession = null
+        if (previous != null) {
+            runCatching {
+                previous.stopReceiving()
+                previous.close()
+            }.onFailure {
+                Log.w(TAG, "Error closing previous LiveSession", it)
+            }
         }
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
+    private fun isTransientError(message: String): Boolean {
+        val lower = message.lowercase()
+        if ("app check" in lower || "403" in lower || "401" in lower || "400" in lower) {
+            return false
         }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
+        return listOf("timeout", "429", "503", "504", "unavailable", "closed", "reset", "quota")
+            .any { it in lower }
     }
 
     companion object {
-        private const val TAG = "FirebaseLiveRepo"
-        private const val PRIMARY_TIMEOUT_MS = 25_000L
-        private const val FALLBACK_TIMEOUT_MS = 35_000L
-        private const val MAX_HISTORY_ENTRIES = 12
-
-        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-            "unavailable",
-            "overloaded",
-            "high demand",
-            "resource exhausted",
-            "resource_exhausted",
-            "quota",
-            "rate limit",
-            "too many requests",
-            "deadline exceeded"
-        )
+        private const val TAG = "FirebaseLiveSessionRepo"
     }
 }

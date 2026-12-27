@@ -1,48 +1,44 @@
 package com.example.data.live
 
-import com.example.data.model.FrameTelemetry
 import com.example.data.model.LiveModelOption
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
-sealed interface LiveResponseEvent {
-    data class TextChunk(val delta: String) : LiveResponseEvent
-    data class Completed(
-        val fullText: String,
-        val modelId: String,
-        val isPlaceholder: Boolean
-    ) : LiveResponseEvent
-    data class Error(val message: String, val isTransient: Boolean) : LiveResponseEvent
+sealed interface LiveServerEvent {
+    data object Connected : LiveServerEvent
+    data class InputTranscript(val text: String) : LiveServerEvent
+    data class OutputTranscriptDelta(val delta: String) : LiveServerEvent
+    data class TurnComplete(val modelId: String) : LiveServerEvent
+    data object Interrupted : LiveServerEvent
+    data class GoAway(val reason: String) : LiveServerEvent
+    data class Error(val message: String, val isTransient: Boolean) : LiveServerEvent
+    data object Disconnected : LiveServerEvent
 }
 
 /**
- * Single abstraction for ScreenPulse Live bidirectional sessions.
- *
- * When Firebase AI Logic is enabled in the project, swap the binding in AppContainer
- * with a FirebaseLiveSessionRepository backed by Firebase AI Logic + App Check
- * (targeting `gemini-4-live` with fallback to `gemini-3.8-live`).
+ * Single real-time bidirectional interface for Gemini Live API WebSocket sessions.
  */
 interface AiRepository {
     val isPlaceholderBackend: Boolean
+    val isSpeakingAudio: StateFlow<Boolean>
+    val events: Flow<LiveServerEvent>
 
     suspend fun connect(
         model: LiveModelOption,
         resumeToken: String?
     ): Result<String>
 
-    fun streamTurn(
-        prompt: String,
-        model: LiveModelOption,
-        frameTelemetry: FrameTelemetry,
-        hasRecentFrame: Boolean,
-        privacyShieldActive: Boolean,
-        includeTranscript: Boolean
-    ): Flow<LiveResponseEvent>
+    suspend fun sendTextTurn(prompt: String)
 
-    suspend fun onScreenFrame(
+    suspend fun sendScreenFrame(
         jpegBytes: ByteArray,
         width: Int,
         height: Int
     )
+
+    suspend fun sendAudioChunk(pcm16kBytes: ByteArray)
+
+    fun setAudioMuted(muted: Boolean)
 
     suspend fun interrupt()
 

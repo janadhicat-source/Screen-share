@@ -4,32 +4,29 @@ enum class LiveModelOption(
     val id: String,
     val displayName: String,
     val badge: String,
+    val defaultVoice: String,
     val description: String
 ) {
-    GEMINI_4_HYDROGEN(
-        id = "gemini-4-hydrogen",
-        displayName = "Gemini 4 Hydrogen",
+    GEMINI_4_LIVE(
+        id = "gemini-4-live",
+        displayName = "Gemini 4 Live",
         badge = "PRIMARY",
-        description = "Fast flagship multimodal model with sharp screen understanding and low thinking."
+        defaultVoice = "Fola",
+        description = "Real-time bidirectional Live WebSocket model with instant voice, vision & barge-in."
     ),
-    GEMINI_3_8_FLASH(
-        id = "gemini-3.8-flash",
-        displayName = "Gemini 3.8 Flash",
-        badge = "BALANCED",
-        description = "Balanced multimodal reasoning alternative with low thinking latency."
-    ),
-    GEMINI_3_5_FLASH_LITE(
-        id = "gemini-3.5-flash-lite",
-        displayName = "Gemini 3.5 Flash-Lite",
+    GEMINI_3_8_LIVE(
+        id = "gemini-3.8-live",
+        displayName = "Gemini 3.8 Live",
         badge = "FALLBACK",
-        description = "Ultra-fast automatic fallback for high-demand or timeout recovery."
+        defaultVoice = "Puck",
+        description = "Fast Live API fallback model (also compatible with Agent Platform endpoints)."
     );
 
     companion object {
         fun fromId(id: String): LiveModelOption = when (id) {
-            "gemini-4-live" -> GEMINI_4_HYDROGEN
-            "gemini-3.8-live" -> GEMINI_3_5_FLASH_LITE
-            else -> entries.firstOrNull { it.id == id } ?: GEMINI_4_HYDROGEN
+            "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-live" -> GEMINI_4_LIVE
+            "gemini-3.5-flash-lite", "gemini-3.8-live" -> GEMINI_3_8_LIVE
+            else -> GEMINI_4_LIVE
         }
     }
 }
@@ -79,8 +76,8 @@ data class FrameTelemetry(
 }
 
 data class AppSettings(
-    val primaryModel: LiveModelOption = LiveModelOption.GEMINI_4_HYDROGEN,
-    val fallbackModel: LiveModelOption = LiveModelOption.GEMINI_3_5_FLASH_LITE,
+    val primaryModel: LiveModelOption = LiveModelOption.GEMINI_4_LIVE,
+    val fallbackModel: LiveModelOption = LiveModelOption.GEMINI_3_8_LIVE,
     val frameRateFps: Float = 1.0f,
     val jpegQuality: Int = 62,
     val maxFrameWidth: Int = 720,
@@ -99,7 +96,7 @@ data class ChatMessage(
     val role: MessageRole,
     val content: String,
     val timestampMs: Long = System.currentTimeMillis(),
-    val modelId: String = LiveModelOption.GEMINI_4_HYDROGEN.id,
+    val modelId: String = LiveModelOption.GEMINI_4_LIVE.id,
     val isPlaceholder: Boolean = false,
     val wasInterrupted: Boolean = false,
     val frameCountAtTurn: Int = 0
@@ -119,10 +116,11 @@ data class SessionSummary(
 data class LiveSessionSnapshot(
     val activeSessionId: Long? = null,
     val connectionState: SessionConnectionState = SessionConnectionState.DISCONNECTED,
-    val activeModel: LiveModelOption = LiveModelOption.GEMINI_4_HYDROGEN,
+    val activeModel: LiveModelOption = LiveModelOption.GEMINI_4_LIVE,
     val isUsingFallback: Boolean = false,
     val isGenerating: Boolean = false,
     val isSpeaking: Boolean = false,
+    val isMicActive: Boolean = false,
     val resumeToken: String = "",
     val reconnectAttempts: Int = 0,
     val streamingDraft: String = "",

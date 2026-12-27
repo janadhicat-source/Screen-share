@@ -364,10 +364,10 @@ fun SettingsGuideScreen(
                     title = "Firebase AI Logic & App Check Setup",
                     icon = Icons.Filled.Security,
                     body = """
-                        • Connected: ScreenPulse Live uses Firebase AI Logic + App Check with no hardcoded client API keys.
-                        • Default routing: gemini-4-hydrogen (ThinkingLevel.LOW) with automatic transient failover to gemini-3.5-flash-lite (ThinkingLevel.MINIMAL). gemini-3.8-flash is also selectable.
-                        • App Check debug token persistence uses synchronous .commit() inside MainActivity.onCreate() before any UI or Firebase calls. Release builds use RecaptchaAppCheckProviderFactory with recaptcha_site_key.
-                        • Privacy Shield immediately withholds compressed JPEG screen frames from outgoing multimodal requests without tearing down MediaProjection.
+                        • Connected: ScreenPulse Live uses Firebase AI Logic Live API (`liveModel`) + App Check over a persistent bidirectional WebSocket.
+                        • Default model: gemini-4-live (Fola native voice) with fallback to gemini-3.8-live (Puck voice).
+                        • Screen frames stream continuously via sendVideoRealtime() (JPEG), optional mic audio streams at 16kHz PCM via sendAudioRealtime(), and Gemini replies instantaneously with 24kHz PCM voice + live transcripts.
+                        • Privacy Shield immediately pauses frame streaming without stopping MediaProjection.
                     """.trimIndent()
                 )
             }

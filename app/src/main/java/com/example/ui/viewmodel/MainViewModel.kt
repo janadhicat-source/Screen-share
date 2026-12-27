@@ -72,6 +72,8 @@ class MainViewModel(
     fun sendPrompt(text: String) = sessionManager.sendPrompt(text)
     fun startSession() = sessionManager.startSession()
     fun startNewSession() = sessionManager.startNewSession()
+    fun startMic() = sessionManager.startMic()
+    fun stopMic() = sessionManager.stopMic()
     fun interrupt() = sessionManager.interruptCurrentTurn(recordInterruption = true)
     fun reconnect(useFallback: Boolean = false) = sessionManager.reconnectWithResumption(useFallback)
     fun disconnectAll() = sessionManager.disconnectAll()

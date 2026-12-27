@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
@@ -117,6 +118,7 @@ fun LiveStudioScreen(
     onTogglePrivacyShield: () -> Unit,
     onToggleVoiceOutput: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleMic: () -> Unit,
     onInterrupt: () -> Unit,
     onReconnect: () -> Unit,
     onSwitchModel: (LiveModelOption) -> Unit,
@@ -258,6 +260,15 @@ fun LiveStudioScreen(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                             contentColor = capColor
                         )
+
+                        if (snapshot.isMicActive) {
+                            StatusPill(
+                                label = "Mic Live",
+                                dotColor = LiveEmerald,
+                                containerColor = LiveEmeraldContainer.copy(alpha = 0.55f),
+                                contentColor = LiveEmerald
+                            )
+                        }
 
                         if (snapshot.isSpeaking || snapshot.isGenerating) {
                             StatusPill(
@@ -419,12 +430,27 @@ fun LiveStudioScreen(
                         }
 
                         IconButton(
+                            onClick = onToggleMic,
+                            modifier = Modifier.testTag("live_mic_button")
+                        ) {
+                            Icon(
+                                imageVector = if (settings.isMuted || !snapshot.isMicActive) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                contentDescription = if (snapshot.isMicActive) "Stop live microphone" else "Start live microphone",
+                                tint = when {
+                                    snapshot.isMicActive -> LiveEmerald
+                                    settings.isMuted -> StopCoral
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        IconButton(
                             onClick = onToggleMute,
                             modifier = Modifier.testTag("mute_button")
                         ) {
                             Icon(
-                                imageVector = if (settings.isMuted) Icons.Filled.MicOff else Icons.Filled.GraphicEq,
-                                contentDescription = "Mute or unmute audio",
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = "Mute or unmute speaker output",
                                 tint = if (settings.isMuted) StopCoral else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

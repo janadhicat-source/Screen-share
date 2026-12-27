@@ -24,16 +24,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Stateful orchestrator for the live assistant session, bridging:
- * - AiRepository (FirebaseLiveSessionRepository backed by Firebase AI Logic + App Check)
- * - VoiceOutputEngine (TextToSpeech with instant barge-in)
- * - SessionRepository (offline Room persistence)
- * - ScreenCaptureService frame telemetry & JPEG buffers
- * - OverlayBubbleService compact floating controls
+ * Stateful orchestrator for the real-time Gemini Live WebSocket session:
+ * - Bridges FirebaseLiveSessionRepository (`gemini-4-live` / `gemini-3.8-live` native audio)
+ * - Streams compressed screen frames continuously over the live socket
+ * - Streams optional 16kHz PCM microphone input for hands-free voice chat
+ * - Persists input & output transcripts cleanly to offline Room storage
  */
 class LiveSessionManager(
     private val aiRepository: AiRepository,
     private val voiceEngine: VoiceOutputEngine,
+    private val micStreamer: LiveMicStreamer,
     private val sessionRepository: SessionRepository,
     private val preferencesManager: PreferencesManager
 ) {
@@ -47,17 +47,21 @@ class LiveSessionManager(
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
-    private var activeTurnJob: Job? = null
     private var messageObserverJob: Job? = null
     private var reconnectJob: Job? = null
     private val recentFrameTimestamps = ArrayDeque<Long>()
+
+    private val assistantDraftBuffer = StringBuilder()
+    private val userTranscriptBuffer = StringBuilder()
 
     init {
         scope.launch {
             preferencesManager.settingsFlow.collect { updated ->
                 _settings.value = updated
                 voiceEngine.setSpeechRate(updated.speechRate)
-                if (!updated.voiceOutputEnabled || updated.isMuted) {
+                val muteOutput = !updated.voiceOutputEnabled || updated.isMuted
+                aiRepository.setAudioMuted(muteOutput)
+                if (muteOutput) {
                     voiceEngine.stop()
                 }
                 _snapshot.update { current ->
@@ -76,9 +80,160 @@ class LiveSessionManager(
         }
 
         scope.launch {
-            voiceEngine.isSpeaking.collect { speaking ->
+            aiRepository.isSpeakingAudio.collect { speaking ->
                 _snapshot.update { it.copy(isSpeaking = speaking) }
             }
+        }
+
+        scope.launch {
+            aiRepository.events.collect { event ->
+                handleLiveEvent(event)
+            }
+        }
+    }
+
+    private suspend fun handleLiveEvent(event: LiveServerEvent) {
+        when (event) {
+            is LiveServerEvent.Connected -> {
+                _snapshot.update {
+                    it.copy(
+                        connectionState = SessionConnectionState.CONNECTED,
+                        statusNotice = null
+                    )
+                }
+            }
+
+            is LiveServerEvent.InputTranscript -> {
+                userTranscriptBuffer.append(event.text)
+                // Flush spoken user utterance when substantive text arrives cleanly.
+                val text = userTranscriptBuffer.toString().trim()
+                if (text.endsWith(".") || text.endsWith("?") || text.endsWith("!")) {
+                    flushUserTranscript()
+                }
+            }
+
+            is LiveServerEvent.OutputTranscriptDelta -> {
+                flushUserTranscript()
+                assistantDraftBuffer.append(event.delta)
+                val draft = assistantDraftBuffer.toString()
+                _snapshot.update {
+                    it.copy(
+                        isGenerating = true,
+                        streamingDraft = draft,
+                        lastAssistantReply = draft
+                    )
+                }
+            }
+
+            is LiveServerEvent.TurnComplete -> {
+                flushUserTranscript()
+                val finalReply = assistantDraftBuffer.toString().trim()
+                assistantDraftBuffer.clear()
+                val sessionId = _snapshot.value.activeSessionId
+                if (finalReply.isNotBlank() && sessionId != null) {
+                    sessionRepository.appendMessage(
+                        ChatMessage(
+                            sessionId = sessionId,
+                            role = MessageRole.ASSISTANT,
+                            content = finalReply,
+                            modelId = event.modelId,
+                            isPlaceholder = false,
+                            frameCountAtTurn = _snapshot.value.frameTelemetry.framesSent
+                        )
+                    )
+                }
+                _snapshot.update {
+                    it.copy(
+                        isGenerating = false,
+                        streamingDraft = "",
+                        lastAssistantReply = finalReply.ifBlank { it.lastAssistantReply }
+                    )
+                }
+            }
+
+            is LiveServerEvent.Interrupted -> {
+                savePartialAssistantAsInterrupted()
+                _snapshot.update {
+                    it.copy(
+                        isGenerating = false,
+                        isSpeaking = false,
+                        streamingDraft = "",
+                        statusNotice = "Interrupted (barge-in)."
+                    )
+                }
+            }
+
+            is LiveServerEvent.GoAway -> {
+                _snapshot.update { it.copy(statusNotice = event.reason) }
+                reconnectWithResumption(useFallbackModel = _snapshot.value.isUsingFallback)
+            }
+
+            is LiveServerEvent.Error -> {
+                savePartialAssistantAsInterrupted()
+                _snapshot.update {
+                    it.copy(
+                        isGenerating = false,
+                        streamingDraft = "",
+                        connectionState = if (event.isTransient) {
+                            SessionConnectionState.RECONNECTING
+                        } else {
+                            SessionConnectionState.ERROR
+                        },
+                        statusNotice = event.message
+                    )
+                }
+            }
+
+            is LiveServerEvent.Disconnected -> {
+                stopMic()
+                if (_snapshot.value.connectionState == SessionConnectionState.CONNECTED) {
+                    _snapshot.update {
+                        it.copy(
+                            connectionState = SessionConnectionState.DISCONNECTED,
+                            isGenerating = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun flushUserTranscript() {
+        val spoken = userTranscriptBuffer.toString().trim()
+        userTranscriptBuffer.clear()
+        val sessionId = _snapshot.value.activeSessionId ?: return
+        if (spoken.isBlank()) return
+        val isFirst = _snapshot.value.messages.none { it.role == MessageRole.USER }
+        sessionRepository.appendMessage(
+            ChatMessage(
+                sessionId = sessionId,
+                role = MessageRole.USER,
+                content = spoken,
+                modelId = _snapshot.value.activeModel.id,
+                frameCountAtTurn = _snapshot.value.frameTelemetry.framesSent
+            )
+        )
+        if (isFirst) {
+            sessionRepository.updateTitle(sessionId, spoken)
+        }
+    }
+
+    private suspend fun savePartialAssistantAsInterrupted() {
+        val partial = assistantDraftBuffer.toString().trim()
+        assistantDraftBuffer.clear()
+        val sessionId = _snapshot.value.activeSessionId
+        if (partial.isNotBlank() && sessionId != null) {
+            sessionRepository.appendMessage(
+                ChatMessage(
+                    sessionId = sessionId,
+                    role = MessageRole.ASSISTANT,
+                    content = "$partial [Interrupted]",
+                    modelId = _snapshot.value.activeModel.id,
+                    isPlaceholder = false,
+                    wasInterrupted = true,
+                    frameCountAtTurn = _snapshot.value.frameTelemetry.framesSent
+                )
+            )
         }
     }
 
@@ -108,26 +263,31 @@ class LiveSessionManager(
 
         val result = aiRepository.connect(targetModel, tokenToResume)
         val resumeToken = result.getOrElse { err ->
-            if (!useFallback && prefs.fallbackModel != prefs.primaryModel) {
+            val errMsg = err.message.orEmpty()
+            val isConfigOrAuth = errMsg.contains("app check", ignoreCase = true) ||
+                errMsg.contains("google-services.json", ignoreCase = true) ||
+                errMsg.contains("403") ||
+                errMsg.contains("401")
+            if (!isConfigOrAuth && !useFallback && prefs.fallbackModel != prefs.primaryModel) {
                 return ensureConnected(useFallback = true)
             }
             _snapshot.update {
                 it.copy(
                     connectionState = SessionConnectionState.ERROR,
-                    statusNotice = err.message ?: "Unable to connect live session."
+                    statusNotice = errMsg.ifBlank { "Unable to connect live session." }
                 )
             }
             throw err
         }
 
         val sessionId = existingId ?: sessionRepository.createSession(
-            title = "Live Session",
+            title = "Live Voice Session",
             modelId = targetModel.id,
             resumeToken = resumeToken
         )
 
         if (existingId != null) {
-            sessionRepository.updateModel(existingId, targetModel.id)
+            sessionRepository.updateModel(sessionId, targetModel.id)
         }
 
         observeSessionMessages(sessionId)
@@ -141,7 +301,7 @@ class LiveSessionManager(
                 resumeToken = resumeToken,
                 reconnectAttempts = 0,
                 statusNotice = if (useFallback) {
-                    "Switched to fallback ${targetModel.id}"
+                    "Connected to fallback ${targetModel.id}"
                 } else {
                     null
                 }
@@ -175,24 +335,24 @@ class LiveSessionManager(
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) return
 
-        // Barge-in: immediately interrupt any ongoing response & voice playback.
-        interruptCurrentTurn(recordInterruption = true)
-
-        activeTurnJob = scope.launch {
+        scope.launch {
             try {
+                // Instant barge-in flush before starting the new turn.
+                interruptCurrentTurn(recordInterruption = true)
+
                 val sessionId = ensureConnected(useFallback = _snapshot.value.isUsingFallback)
-                val prefs = _settings.value
                 val frameCount = _snapshot.value.frameTelemetry.framesSent
                 val isFirstUserMessage = _snapshot.value.messages.none { it.role == MessageRole.USER }
 
-                val userMsg = ChatMessage(
-                    sessionId = sessionId,
-                    role = MessageRole.USER,
-                    content = prompt,
-                    modelId = _snapshot.value.activeModel.id,
-                    frameCountAtTurn = frameCount
+                sessionRepository.appendMessage(
+                    ChatMessage(
+                        sessionId = sessionId,
+                        role = MessageRole.USER,
+                        content = prompt,
+                        modelId = _snapshot.value.activeModel.id,
+                        frameCountAtTurn = frameCount
+                    )
                 )
-                sessionRepository.appendMessage(userMsg)
                 if (isFirstUserMessage) {
                     sessionRepository.updateTitle(sessionId, prompt)
                 }
@@ -205,67 +365,7 @@ class LiveSessionManager(
                     )
                 }
 
-                val hasRecentFrame =
-                    _snapshot.value.frameTelemetry.captureStatus == CaptureStatus.CAPTURING &&
-                        _snapshot.value.frameTelemetry.framesSent > 0
-                val finalBuffer = StringBuilder()
-
-                aiRepository.streamTurn(
-                    prompt = prompt,
-                    model = _snapshot.value.activeModel,
-                    frameTelemetry = _snapshot.value.frameTelemetry,
-                    hasRecentFrame = hasRecentFrame,
-                    privacyShieldActive = prefs.privacyShieldActive,
-                    includeTranscript = prefs.includeTranscripts
-                ).collect { event ->
-                    when (event) {
-                        is LiveResponseEvent.TextChunk -> {
-                            finalBuffer.append(event.delta)
-                            _snapshot.update {
-                                it.copy(streamingDraft = finalBuffer.toString())
-                            }
-                        }
-
-                        is LiveResponseEvent.Completed -> {
-                            val replyText = event.fullText.ifBlank { finalBuffer.toString() }
-                            sessionRepository.appendMessage(
-                                ChatMessage(
-                                    sessionId = sessionId,
-                                    role = MessageRole.ASSISTANT,
-                                    content = replyText,
-                                    modelId = event.modelId,
-                                    isPlaceholder = event.isPlaceholder,
-                                    frameCountAtTurn = _snapshot.value.frameTelemetry.framesSent
-                                )
-                            )
-                            _snapshot.update {
-                                it.copy(
-                                    isGenerating = false,
-                                    streamingDraft = "",
-                                    lastAssistantReply = replyText
-                                )
-                            }
-                            if (prefs.voiceOutputEnabled && !prefs.isMuted) {
-                                voiceEngine.speak(replyText)
-                            }
-                        }
-
-                        is LiveResponseEvent.Error -> {
-                            _snapshot.update {
-                                it.copy(
-                                    isGenerating = false,
-                                    streamingDraft = "",
-                                    connectionState = if (event.isTransient) {
-                                        SessionConnectionState.RECONNECTING
-                                    } else {
-                                        SessionConnectionState.ERROR
-                                    },
-                                    statusNotice = event.message
-                                )
-                            }
-                        }
-                    }
-                }
+                aiRepository.sendTextTurn(prompt)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -273,6 +373,7 @@ class LiveSessionManager(
                     it.copy(
                         isGenerating = false,
                         streamingDraft = "",
+                        connectionState = SessionConnectionState.ERROR,
                         statusNotice = e.message ?: "Live turn failed."
                     )
                 }
@@ -280,35 +381,52 @@ class LiveSessionManager(
         }
     }
 
-    /**
-     * Barge-in interruption: halts active streaming generation and TTS speech immediately.
-     */
-    fun interruptCurrentTurn(recordInterruption: Boolean = false) {
-        val wasActive = _snapshot.value.isGenerating || _snapshot.value.isSpeaking
-        val partialDraft = _snapshot.value.streamingDraft.trim()
-        val sessionId = _snapshot.value.activeSessionId
-
-        activeTurnJob?.cancel()
-        activeTurnJob = null
-        voiceEngine.stop()
-
+    fun startMic() {
         scope.launch {
-            aiRepository.interrupt()
-            if (recordInterruption && partialDraft.isNotBlank() && sessionId != null) {
-                sessionRepository.appendMessage(
-                    ChatMessage(
-                        sessionId = sessionId,
-                        role = MessageRole.ASSISTANT,
-                        content = "$partialDraft [Interrupted]",
-                        modelId = _snapshot.value.activeModel.id,
-                        isPlaceholder = aiRepository.isPlaceholderBackend,
-                        wasInterrupted = true,
-                        frameCountAtTurn = _snapshot.value.frameTelemetry.framesSent
-                    )
+            val connected = runCatching { ensureConnected(useFallback = _snapshot.value.isUsingFallback) }
+            if (connected.isFailure) return@launch
+
+            val started = micStreamer.start(
+                scope = scope,
+                onChunk = { pcmBytes ->
+                    aiRepository.sendAudioChunk(pcmBytes)
+                },
+                onError = { err ->
+                    _snapshot.update {
+                        it.copy(
+                            isMicActive = false,
+                            statusNotice = err
+                        )
+                    }
+                }
+            )
+            _snapshot.update {
+                it.copy(
+                    isMicActive = started,
+                    statusNotice = if (started) "Live mic active — speak anytime." else it.statusNotice
                 )
             }
         }
+    }
 
+    fun stopMic() {
+        micStreamer.stop()
+        if (_snapshot.value.isMicActive) {
+            _snapshot.update { it.copy(isMicActive = false) }
+        }
+    }
+
+    fun interruptCurrentTurn(recordInterruption: Boolean = false) {
+        val wasActive = _snapshot.value.isGenerating || _snapshot.value.isSpeaking
+        voiceEngine.stop()
+        scope.launch {
+            aiRepository.interrupt()
+            if (recordInterruption) {
+                savePartialAssistantAsInterrupted()
+            } else {
+                assistantDraftBuffer.clear()
+            }
+        }
         _snapshot.update {
             it.copy(
                 isGenerating = false,
@@ -319,9 +437,6 @@ class LiveSessionManager(
         }
     }
 
-    /**
-     * Simulates a clean session drop + automatic resumption with backoff while keeping token & transcript.
-     */
     fun reconnectWithResumption(useFallbackModel: Boolean = false) {
         reconnectJob?.cancel()
         interruptCurrentTurn(recordInterruption = false)
@@ -334,20 +449,18 @@ class LiveSessionManager(
                     statusNotice = if (useFallbackModel) {
                         "Switching to fallback ${_settings.value.fallbackModel.id}…"
                     } else {
-                        "Resuming session with token ${_snapshot.value.resumeToken.ifBlank { "new" }}…"
+                        "Reconnecting live session…"
                     }
                 )
             }
-            val backoffMs = (400L * attempts).coerceAtMost(2000L)
+            val backoffMs = (350L * attempts).coerceAtMost(1800L)
             delay(backoffMs)
             runCatching {
                 ensureConnected(useFallback = useFallbackModel)
             }.onSuccess {
                 val activeModel = _snapshot.value.activeModel
                 _snapshot.update {
-                    it.copy(
-                        statusNotice = "Resumed on ${activeModel.id} (token ${it.resumeToken})."
-                    )
+                    it.copy(statusNotice = "Live on ${activeModel.id} (voice: ${activeModel.defaultVoice}).")
                 }
             }
         }
@@ -355,9 +468,11 @@ class LiveSessionManager(
 
     fun startNewSession() {
         val previousId = _snapshot.value.activeSessionId
+        stopMic()
         interruptCurrentTurn(recordInterruption = false)
         messageObserverJob?.cancel()
         scope.launch {
+            aiRepository.disconnect()
             if (previousId != null) {
                 sessionRepository.endSession(previousId)
             }
@@ -366,11 +481,12 @@ class LiveSessionManager(
                     activeSessionId = null,
                     connectionState = SessionConnectionState.DISCONNECTED,
                     isUsingFallback = false,
+                    isMicActive = false,
                     resumeToken = "",
                     reconnectAttempts = 0,
                     streamingDraft = "",
                     lastAssistantReply = "",
-                    statusNotice = "Ready for a new session.",
+                    statusNotice = "Ready for a new live voice session.",
                     messages = emptyList()
                 )
             }
@@ -380,6 +496,7 @@ class LiveSessionManager(
     fun disconnectAll() {
         val previousId = _snapshot.value.activeSessionId
         reconnectJob?.cancel()
+        stopMic()
         interruptCurrentTurn(recordInterruption = false)
         messageObserverJob?.cancel()
         scope.launch {
@@ -393,6 +510,7 @@ class LiveSessionManager(
                     connectionState = SessionConnectionState.DISCONNECTED,
                     isGenerating = false,
                     isSpeaking = false,
+                    isMicActive = false,
                     streamingDraft = "",
                     frameTelemetry = FrameTelemetry(captureStatus = CaptureStatus.OFF),
                     statusNotice = "Disconnected cleanly."
@@ -457,8 +575,8 @@ class LiveSessionManager(
             )
         }
 
-        scope.launch {
-            aiRepository.onScreenFrame(jpegBytes, width, height)
+        scope.launch(Dispatchers.IO) {
+            aiRepository.sendScreenFrame(jpegBytes, width, height)
             _snapshot.value.activeSessionId?.let { sessionId ->
                 sessionRepository.updateFrameCount(sessionId, newFrameCount)
             }
@@ -473,6 +591,7 @@ class LiveSessionManager(
         scope.launch {
             val next = !_settings.value.isMuted
             preferencesManager.setMuted(next)
+            aiRepository.setAudioMuted(next)
             if (next) voiceEngine.stop()
         }
     }
@@ -481,6 +600,7 @@ class LiveSessionManager(
         scope.launch {
             val next = !_settings.value.voiceOutputEnabled
             preferencesManager.setVoiceOutputEnabled(next)
+            aiRepository.setAudioMuted(!next)
             if (!next) voiceEngine.stop()
         }
     }
@@ -494,13 +614,16 @@ class LiveSessionManager(
     fun switchPrimaryModel(model: LiveModelOption) {
         scope.launch {
             preferencesManager.setPrimaryModel(model)
-            val useFallback = model == _settings.value.fallbackModel && model != _settings.value.primaryModel
+            val wasConnected = _snapshot.value.connectionState == SessionConnectionState.CONNECTED
             _snapshot.update {
                 it.copy(
                     activeModel = model,
-                    isUsingFallback = useFallback,
-                    statusNotice = "Target model set to ${model.id}"
+                    isUsingFallback = false,
+                    statusNotice = "Target model set to ${model.id} (${model.defaultVoice})."
                 )
+            }
+            if (wasConnected) {
+                reconnectWithResumption(useFallbackModel = false)
             }
         }
     }

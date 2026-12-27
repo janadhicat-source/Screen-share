@@ -16,6 +16,9 @@
     <!-- Persistent foreground notification (runtime permission on Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Optional hands-free microphone input for Gemini Live voice conversations -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Haptic feedback for bubble snap/long-press teardown -->
     <uses-permission android:name="android.permission.VIBRATE" />
 

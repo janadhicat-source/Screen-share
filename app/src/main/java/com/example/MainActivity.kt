@@ -165,10 +165,45 @@ private fun ScreenPulseRoot(viewModel: MainViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission = granted || checkNotificationPermission(context)
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+        if (granted) {
+            viewModel.startMic()
+        }
+    }
+
+    fun toggleLiveMic() {
+        if (snapshot.isMicActive) {
+            viewModel.stopMic()
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        hasAudioPermission = granted
+        if (granted) {
+            viewModel.startMic()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     val projectionLauncher = rememberLauncherForActivityResult(
@@ -295,6 +330,7 @@ private fun ScreenPulseRoot(viewModel: MainViewModel) {
                             onTogglePrivacyShield = viewModel::togglePrivacyShield,
                             onToggleVoiceOutput = viewModel::toggleVoiceOutput,
                             onToggleMute = viewModel::toggleMute,
+                            onToggleMic = ::toggleLiveMic,
                             onInterrupt = viewModel::interrupt,
                             onReconnect = { viewModel.reconnect(useFallback = false) },
                             onSwitchModel = viewModel::switchPrimaryModel,
